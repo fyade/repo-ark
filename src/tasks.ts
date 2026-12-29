@@ -2,7 +2,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import {
   findRepo, intervalMs, nextRun, readConfig, validate, withConfig, type Repository,
 } from './config.ts'
-import { backup, inspectTarget } from './git.ts'
+import { backup, inspectTarget, type Progress } from './git.ts'
 
 function time(timestamp: number): string {
   return new Date(timestamp).toLocaleString('zh-CN', { hour12: false })
@@ -23,10 +23,45 @@ export function showList(file: string): Repository[] {
   return repos
 }
 
+async function backupWithProgress(repo: Repository) {
+  const out = process.stdout
+  if (!out.isTTY) return backup(repo)
+
+  const start = Date.now()
+  let stage = '准备备份'
+  let percent: number | undefined
+  const render = () => {
+    const elapsed = Date.now() - start
+    const width = Math.min(24, out.columns - 28)
+    const value = percent === undefined ? '' : ` ${percent}%`
+    let bar = ''
+    if (width >= 6) {
+      const position = Math.floor(elapsed / 120) % width
+      const filled = percent === undefined
+        ? ' '.repeat(position) + '▶'
+        : '█'.repeat(Math.round(width * percent / 100))
+      bar = ` [${filled.padEnd(width, '·')}]`
+    }
+    out.write(`\r\x1b[2K  ${stage}${bar}${value}  ${Math.floor(elapsed / 1000)}s`)
+  }
+  const update: Progress = (label, value) => {
+    stage = label
+    percent = value
+    render()
+  }
+  const timer = setInterval(render, 120)
+  try {
+    return await backup(repo, update)
+  } finally {
+    clearInterval(timer)
+    out.write('\r\x1b[2K')
+  }
+}
+
 async function runOne(repo: Repository, save: () => void): Promise<boolean> {
   console.log(`[${time(Date.now())}] ${repo.name} → ${repo.dir}`)
   try {
-    const { revision, message } = await backup(repo)
+    const { revision, message } = await backupWithProgress(repo)
     repo.revision = revision
     repo.lastSuccess = new Date().toISOString()
     delete repo.error
@@ -66,7 +101,7 @@ export async function remove(file: string, name: string): Promise<void> {
     const repo = findRepo(repos, name)
     repos.splice(repos.indexOf(repo), 1)
     save()
-    console.log(`已移除任务 ${repo.name}，本地文件保留在 ${repo.dir}`)
+    console.log(`已移除任务「${repo.name}」。如需删除源码，请自行删除目录 ${repo.dir}`)
   })
 }
 

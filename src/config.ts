@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, parse, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -31,6 +31,20 @@ export function nextRun(repo: Repository): number {
   if (!repo.lastAttempt) return 0
   const interval = intervalMs(repo.every)
   return Date.parse(repo.lastAttempt) + (repo.error ? Math.min(interval, 300_000) : interval)
+}
+
+// Windows 对已有盘符根目录调用递归 mkdir 会报 EPERM。只创建缺失的普通目录。
+export function ensureParentDirectory(target: string): string {
+  const parent = dirname(target)
+  const existing = statSync(parent, { throwIfNoEntry: false })
+  if (existing) {
+    if (!existing.isDirectory()) throw new Error(`上级路径不是目录：${parent}`)
+    return parent
+  }
+  const root = parse(resolve(parent)).root
+  if (parent === root || !existsSync(root)) throw new Error(`无法访问磁盘或网络共享：${root}`)
+  mkdirSync(parent, { recursive: true })
+  return parent
 }
 
 // 解析已存在的父目录，避免两个路径通过符号链接或目录联接指向同一份备份。
@@ -129,7 +143,7 @@ export async function withConfig<T>(
   file: string,
   action: (repos: Repository[], save: () => void) => Promise<T> | T,
 ): Promise<T> {
-  mkdirSync(dirname(file), { recursive: true })
+  ensureParentDirectory(file)
   const lock = file + '.lock'
   const temp = file + '.' + process.pid + '.tmp'
   try {

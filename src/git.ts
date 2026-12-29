@@ -1,13 +1,25 @@
 import { execFile } from 'node:child_process'
-import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync } from 'node:fs'
-import { dirname, join, relative } from 'node:path'
+import { existsSync, lstatSync, readdirSync, realpathSync } from 'node:fs'
+import { join, relative } from 'node:path'
 import { promisify } from 'node:util'
-import type { Repository } from './config.ts'
+import { ensureParentDirectory, type Repository } from './config.ts'
 
 const run = promisify(execFile)
 const headsPrefix = 'refs/heads/'
 
-async function git(dir: string, ...args: string[]): Promise<string> {
+export type Progress = (stage: string, percent?: number) => void
+const stages = new Map([
+  ['Counting objects', '统计对象'], ['Compressing objects', '压缩对象'],
+  ['Receiving objects', '接收对象'], ['Resolving deltas', '解析差异'],
+  ['Updating files', '更新文件'], ['Checking out files', '检出文件'],
+  ['Unpacking objects', '解包对象'], ['Filtering content', '处理文件'],
+])
+
+function git(dir: string, ...args: string[]): Promise<string> {
+  return runGit(dir, args)
+}
+
+async function runGit(dir: string, args: string[], progress?: Progress): Promise<string> {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     GIT_TERMINAL_PROMPT: '0',
@@ -18,16 +30,32 @@ async function git(dir: string, ...args: string[]): Promise<string> {
   for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY']) {
     delete env[key]
   }
+  if (progress) env.LC_ALL = 'C'
   try {
-    const { stdout } = await run('git', args, {
+    const command = run('git', args, {
       cwd: dir, env, windowsHide: true, encoding: 'utf8', timeout: 30 * 60_000, maxBuffer: 4 * 1024 * 1024,
     })
+    if (progress) {
+      // Git 用回车刷新同一行，一条进度消息可能跨多个数据块。
+      let pending = ''
+      command.child.stderr?.on('data', chunk => {
+        const lines = (pending + chunk).split(/[\r\n]/)
+        pending = lines.pop()!
+        for (const line of lines) {
+          const match = /^(?:remote: )?([^:]+):\s*(\d{1,3})%/.exec(line)
+          if (!match) continue
+          const stage = stages.get(match[1]!)
+          if (stage) progress(stage, Number(match[2]))
+        }
+      })
+    }
+    const { stdout } = await command
     return stdout.trim()
   } catch (cause) {
     const error = cause as NodeJS.ErrnoException & { killed?: boolean, stderr?: string }
     if (error.code === 'ENOENT') throw new Error('找不到 Git 或工作目录，请检查 git --version 和保存路径。')
     if (error.killed) throw new Error('Git 操作超时或已被终止。')
-    const detail = error.stderr?.trim() || error.message
+    const detail = error.stderr?.split(/[\r\n]+/).filter(line => !/:\s*\d{1,3}%/.test(line)).join('\n').trim() || error.message
     throw new Error(detail.replace(/(https?:\/\/)[^/\s]+@/gi, '$1***@').slice(0, 1200))
   }
 }
@@ -56,16 +84,20 @@ async function currentRevision(dir: string): Promise<string> {
   return git(dir, 'rev-parse', '--verify', 'HEAD^{commit}')
 }
 
-export async function backup(repo: Repository): Promise<{ revision: string, message: string }> {
+export async function backup(repo: Repository, progress?: Progress): Promise<{ revision: string, message: string }> {
   const { dir, url } = repo
+  progress?.('检查目录')
+  const verbosity = progress ? '--progress' : '--quiet'
   const branch = await inspectTarget(repo)
   if (!branch) {
-    mkdirSync(dirname(dir), { recursive: true })
-    if (relative(dirname(dir), realpathSync.native(dirname(dir))) !== '') {
+    const parent = ensureParentDirectory(dir)
+    if (relative(parent, realpathSync.native(parent)) !== '') {
       throw new Error('保存目录的上级路径已被重定向，请检查。')
     }
     // 仅在目标不存在或为空时克隆。本地源也使用独立的对象库。
-    await git(dirname(dir), 'clone', '--quiet', '--no-local', '--origin', 'origin', '--', url, dir)
+    progress?.('连接仓库')
+    await runGit(parent, ['clone', verbosity, '--no-local', '--origin', 'origin', '--', url, dir], progress)
+    progress?.('核对版本')
     const head = await git(dir, 'symbolic-ref', 'HEAD')
     await git(dir, 'config', '--local', 'repoark.branch', head)
     return { revision: await currentRevision(dir), message: '首次备份完成' }
@@ -78,8 +110,10 @@ export async function backup(repo: Repository): Promise<{ revision: string, mess
   if (changes) throw new Error('目录中有本地改动或未跟踪文件，已跳过。请先妥善保存并整理工作区。')
 
   // 指定当前分支使分支消失时明确报错，同时保留远端已删除的其他分支和标签。
-  await git(dir, 'fetch', '--quiet', '--atomic', '--no-prune', '--no-prune-tags',
-    '--no-recurse-submodules', '--tags', 'origin', branch, '+refs/heads/*:refs/remotes/origin/*')
+  progress?.('拉取更新')
+  await runGit(dir, ['fetch', verbosity, '--atomic', '--no-prune', '--no-prune-tags',
+    '--no-recurse-submodules', '--tags', 'origin', branch, '+refs/heads/*:refs/remotes/origin/*'], progress)
+  progress?.('核对版本')
   const target = await git(dir, 'rev-parse', '--verify', `refs/remotes/origin/${branchName}^{commit}`)
   const before = await currentRevision(dir)
   if (before === target) return { revision: before, message: '已是最新' }
@@ -89,6 +123,7 @@ export async function backup(repo: Repository): Promise<{ revision: string, mess
   } catch {
     throw new Error('远端历史已改写或本地存在额外提交，无法快进，已保留当前源码和历史。')
   }
+  progress?.('更新源码')
   await git(dir, 'merge', '--quiet', '--ff-only', '--no-autostash', '--no-overwrite-ignore', target)
   const revision = await currentRevision(dir)
   if (revision !== target) throw new Error('工作区未更新到预期版本，请检查本地分支。')

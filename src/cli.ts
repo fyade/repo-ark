@@ -80,9 +80,10 @@ async function menu(file: string): Promise<void> {
           }
           case '6': {
             const name = await choose()
-            if (name && (await ask(`移除 ${name} 的任务并保留源码？[y/N] `)).toLowerCase() === 'y') {
-              await remove(file, name)
-            }
+            if (!name) break
+            const answer = await ask(`移除备份任务「${name}」？[y/N] `)
+            if (answer.toLowerCase() === 'y') await remove(file, name)
+            else console.log('已取消移除。')
             break
           }
           case '0': return
