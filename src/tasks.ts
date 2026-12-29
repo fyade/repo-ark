@@ -3,22 +3,34 @@ import {
   findRepo, intervalMs, nextRun, readConfig, validate, withConfig, type Repository,
 } from './config.ts'
 import { backup, inspectTarget, type Progress } from './git.ts'
+import { accent, failure, muted, success, title, warning } from './ui.ts'
 
 function time(timestamp: number): string {
-  return new Date(timestamp).toLocaleString('zh-CN', { hour12: false })
+  return new Date(timestamp).toLocaleString('zh-CN', { dateStyle: 'short', timeStyle: 'medium', hour12: false })
 }
 
-export function showList(file: string): Repository[] {
+export function showList(file: string, compact = false): Repository[] {
   const repos = readConfig(file)
-  console.log(`配置文件  ${file}`)
+  console.log(`\n  ${title('备份任务')}  ${muted(`共 ${repos.length} 个`)}`)
+  if (!compact) console.log(`  ${muted('配置文件')}  ${file}`)
   if (!repos.length) console.log('还没有备份任务，请先添加仓库。')
   for (const [i, repo] of repos.entries()) {
     const next = nextRun(repo)
-    const success = repo.lastSuccess ? time(Date.parse(repo.lastSuccess)) : '尚未成功'
-    console.log(`\n${i + 1}. ${repo.name}  每 ${repo.every}  ${repo.revision?.slice(0, 10) ?? ''}`)
-    console.log(`   来源  ${repo.url}\n   目录  ${repo.dir}`)
-    console.log(`   上次成功  ${success}    下次到期  ${next <= Date.now() ? '已到期' : time(next)}`)
-    if (repo.error) console.log(`   上次失败  ${repo.error}`)
+    const status = repo.error ? warning('上次失败') : !repo.lastSuccess ? warning('待首次备份')
+      : next <= Date.now() ? warning('已到期') : success('上次成功')
+    const number = String(i + 1).padStart(String(repos.length).length)
+    const heading = `${accent(`[${number}]`)} ${title(repo.name)}  ${muted(`每 ${repo.every}`)}  ${status}`
+    if (compact) {
+      console.log(`  ${heading}`)
+      continue
+    }
+    const last = repo.lastSuccess ? time(Date.parse(repo.lastSuccess)) : '尚未成功'
+    const due = next <= Date.now() ? warning('已到期') : time(next)
+    const gap = (process.stdout.columns || 80) < 72 ? '\n      ' : '    '
+    console.log(`\n  ${heading}${repo.revision ? muted('  ·  ' + repo.revision.slice(0, 10)) : ''}`)
+    console.log(`      ${muted('仓库地址')}  ${repo.url}\n      ${muted('保存目录')}  ${repo.dir}`)
+    console.log(`      ${muted('上次成功')}  ${last}${gap}${muted('下次到期')}  ${due}`)
+    if (repo.error) console.log(`      ${warning('失败原因')}  ${repo.error}`)
   }
   return repos
 }
@@ -42,7 +54,7 @@ async function backupWithProgress(repo: Repository) {
         : '█'.repeat(Math.round(width * percent / 100))
       bar = ` [${filled.padEnd(width, '·')}]`
     }
-    out.write(`\r\x1b[2K  ${stage}${bar}${value}  ${Math.floor(elapsed / 1000)}s`)
+    out.write(`\r\x1b[2K    ${stage}${accent(bar + value)}  ${muted(Math.floor(elapsed / 1000) + 's')}`)
   }
   const update: Progress = (label, value) => {
     stage = label
@@ -59,16 +71,16 @@ async function backupWithProgress(repo: Repository) {
 }
 
 async function runOne(repo: Repository, save: () => void): Promise<boolean> {
-  console.log(`[${time(Date.now())}] ${repo.name} → ${repo.dir}`)
+  console.log(`\n  ${title(repo.name)}  ${muted(time(Date.now()))}\n    ${accent('→')} ${repo.dir}`)
   try {
     const { revision, message } = await backupWithProgress(repo)
     repo.revision = revision
     repo.lastSuccess = new Date().toISOString()
     delete repo.error
-    console.log(`  ✓ ${message}  ${revision.slice(0, 10)}`)
+    console.log(`    ${success('✓ ' + message)}  ${muted(revision.slice(0, 10))}`)
   } catch (error) {
     repo.error = error instanceof Error ? error.message : String(error)
-    console.error(`  ✗ ${repo.name}  ${repo.error}`)
+    console.error(`    ${failure('✗ ' + repo.name)}  ${repo.error}`)
   }
   repo.lastAttempt = new Date().toISOString()
   save()

@@ -4,6 +4,7 @@ import { createInterface } from 'node:readline'
 import { parseArgs } from 'node:util'
 import { createRepo, defaultConfig, defaultInterval } from './config.ts'
 import { add, changeInterval, remove, showList, sync, watch } from './tasks.ts'
+import { accent, failure, showMenu, warning } from './ui.ts'
 
 const help = `Repo Ark · Git 源码定时备份
 
@@ -30,7 +31,7 @@ process.once('SIGINT', () => stop.abort())
 process.once('SIGTERM', () => stop.abort())
 
 function report(error: unknown): void {
-  console.error('错误  ' + (error instanceof Error ? error.message : String(error)))
+  console.error(failure('  ✗ 错误  ') + (error instanceof Error ? error.message : String(error)))
 }
 
 async function menu(file: string): Promise<void> {
@@ -38,13 +39,13 @@ async function menu(file: string): Promise<void> {
   const lines = reader[Symbol.asyncIterator]()
   const end = new Error('退出')
   const ask = async (prompt: string) => {
-    process.stdout.write(prompt)
+    process.stdout.write('  ' + accent(prompt))
     const result = await lines.next()
     if (result.done) throw end
     return result.value.trim().replace(/^"(.*)"$/, '$1')
   }
   const choose = async (all = false) => {
-    const repos = showList(file)
+    const repos = showList(file, true)
     if (!repos.length) return
     const raw = await ask(all ? '输入任务序号，回车备份全部 > ' : '输入任务序号 > ')
     if (all && !raw) return
@@ -53,12 +54,11 @@ async function menu(file: string): Promise<void> {
     return repo.name
   }
 
-  console.log('Repo Ark · Git 源码定时备份')
   try {
     while (!stop.signal.aborted) {
-      console.log('\n1 添加仓库    2 查看任务    3 立即备份\n4 定时运行    5 修改间隔    6 移除任务    0 退出')
+      showMenu()
       try {
-        const choice = await ask('请选择 > ')
+        const choice = await ask('请选择（0 退出）> ')
         switch (choice) {
           case '1': {
             const url = await ask('仓库地址（如 vuejs/core）> ')
@@ -87,7 +87,7 @@ async function menu(file: string): Promise<void> {
             break
           }
           case '0': return
-          default: console.log('请输入菜单中的数字。')
+          default: console.log(warning('  请输入菜单中的数字。'))
         }
       } catch (error) {
         if (error === end) return
