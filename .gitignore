@@ -1,0 +1,7 @@
+node_modules/
+repo-ark.json
+repo-ark.json.lock
+repo-ark.json.*.tmp
+*.log
+
+.idea

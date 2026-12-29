@@ -1,0 +1,21 @@
+{
+  "name": "repo-ark",
+  "version": "1.0.0",
+  "private": true,
+  "description": "定时将 Git 仓库的源码和历史备份到各自的本地目录",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "start": "node src/cli.ts",
+    "watch": "node src/cli.ts watch",
+    "sync": "node src/cli.ts sync",
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "typescript": "5.9.3"
+  }
+}
